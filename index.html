@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="theme-color" content="#2563eb">
+    <title>公路隧道定期检测系统</title>
+    <link rel="manifest" href="manifest.json">
+    <link rel="apple-touch-icon" href="icon-192.png">
+    
+    <!-- 样式库 -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- 核心功能库：SheetJS (用于导出 Excel) -->
+    <script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
+
+    <style>
+        /* 基础设置 */
+        body {
+            touch-action: manipulation;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: #f0f2f5;
+            margin: 0;
+            overflow: hidden;
+            user-select: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        .page { display: none; height: 100vh; flex-direction: column; }
+        .page.active { display: flex; }
+        .landscape-view { flex-direction: row !important; }
+
+        /* 状态点与徽标 */
+        .status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 4px; }
+        .status-offline { background: #fadb14; }
+        .status-online { background: #52c41a; }
+        
+        .status-badge { padding: 2px 8px; border-radius: 12px; font-size: 0.7rem; font-weight: bold; }
+        .status-badge.ongoing { background-color: #dbeafe; color: #1e40af; }
+        .status-badge.completed { background-color: #dcfce7; color: #166534; }
+
+        /* 滚动条美化 */
+        ::-webkit-scrollbar { width: 4px; }
+        ::-webkit-scrollbar-thumb { background: #ccc; border-radius: 10px; }
+
+        /* iOS 安全区适配 */
+        @supports (padding-top: env(safe-area-inset-top)) {
+            header { padding-top: env(safe-area-inset-top); height: calc(60px + env(safe-area-inset-top)); }
+        }
+
+        /* --- 首页工程卡片样式 --- */
+        .project-card { transition: all 0.2s; border: 1px solid transparent; }
+        .project-card:hover { border-color: #bfdbfe; }
+        
+        /* 底部操作按钮组 */
+        .action-group { display: flex; border-top: 1px solid #f3f4f6; }
+        .action-btn {
+            flex: 1; display: flex; align-items: center; justify-content: center;
+            padding: 12px; font-size: 13px; font-weight: 600;
+            background: #fff; color: #4b5563; transition: all 0.2s;
+        }
+        .action-btn:active { background-color: #f9fafb; }
+        .action-btn:first-child { border-bottom-left-radius: 0.75rem; }
+        .action-btn:last-child { border-bottom-right-radius: 0.75rem; border-left: 1px solid #f3f4f6; }
+        .action-btn:not(:last-child) { border-right: 1px solid #f3f4f6; }
+
+        /* 按钮特定状态 */
+        .btn-start { color: #2563eb; background-color: #eff6ff; }
+        .btn-complete { color: #16a34a; background-color: #f0fdf4; }
+        .btn-export { color: #ea580c; background-color: #fff7ed; }
+        
+        .btn-disabled { 
+            opacity: 0.5; cursor: not-allowed; filter: grayscale(100%); 
+            background-color: #f3f4f6 !important; color: #9ca3af !important; 
+        }
+
+        /* 隐藏的文件输入框 */
+        .hidden-input { display: none; }
+    </style>
+</head>
+<body>
+
+    <!-- ==================== 页面 1: 工程列表 ==================== -->
+    <div id="page-list" class="page active">
+        <header class="bg-blue-600 text-white p-4 flex justify-between items-center shadow-lg h-[60px]">
+            <h1 class="text-lg font-bold">我的检测工程</h1>
+            <div id="network-status-badge" class="text-xs bg-blue-700 px-3 py-1 rounded-full flex items-center">
+                <span id="network-dot" class="status-dot status-online"></span> 
+                <span id="network-text">在线</span>
+            </div>
+        </header>
+        
+        <main class="flex-1 overflow-y-auto p-4 bg-slate-50">
+            <div id="project-list-container" class="grid gap-4 max-w-4xl mx-auto">
+                <!-- 列表项将通过 JS 动态生成 -->
+            </div>
+            
+            <div id="empty-state" class="hidden flex flex-col items-center justify-center py-20 text-gray-400">
+                <i data-lucide="folder-open" size="48" class="mb-2"></i>
+                <p>暂无工程，请点击下方按钮创建</p>
+            </div>
+        </main>
+
+        <footer class="p-4 bg-white border-t pb-8">
+            <button onclick="showPage('page-create')" class="w-full max-w-lg mx-auto bg-blue-600 text-white py-3 rounded-xl font-bold flex items-center justify-center shadow-md active:scale-95 transition-transform">
+                <i data-lucide="plus" class="mr-2"></i> 新建检测工程
+            </button>
+        </footer>
+    </div>
+
+    <!-- ==================== 页面 2: 创建新工程 ==================== -->
+    <div id="page-create" class="page">
+        <header class="bg-white border-b p-4 flex items-center h-[60px]">
+            <button onclick="showPage('page-list')" class="mr-4 text-gray-600"><i data-lucide="chevron-left"></i></button>
+            <h1 class="text-lg font-bold text-gray-800">新建检测任务</h1>
+        </header>
+        <main class="flex-1 overflow-y-auto p-4 bg-white">
+            <form id="project-form" class="space-y-4 max-w-lg mx-auto">
+                <div>
+                    <label class="block text-sm font-medium text-gray-600 mb-1">隧道名称</label>
+                    <input type="text" id="t-name" placeholder="请输入隧道名称" class="w-full border p-3 rounded-lg bg-gray-50 focus:ring-2 focus:ring-blue-500 outline-none">
+                </div>
+                <div class="grid grid-cols-2 gap-4">
+                    <div><label class="block text-sm font-medium text-gray-600 mb-1">起始里程</label><input type="number" id="t-start" placeholder="12300" class="w-full border p-3 rounded-lg bg-gray-50"></div>
+                    <div><label class="block text-sm font-medium text-gray-600 mb-1">终止里程</label><input type="number" id="t-end" placeholder="12850" class="w-full border p-3 rounded-lg bg-gray-50"></div>
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-gray-600 mb-1">结构类型</label>
+                    <select id="t-type" class="w-full border p-3 rounded-lg bg-gray-50 outline-none">
+                        <option>复合式衬砌</option><option>整体式衬砌</option>
+                    </select>
+                </div>
+            </form>
+        </main>
+        <footer class="p-4 bg-gray-50 border-t pb-8">
+            <button onclick="saveProject()" class="w-full max-w-lg mx-auto bg-blue-600 text-white py-3 rounded-xl font-bold shadow-lg active:scale-95 transition-transform">
+                创建并返回列表
+            </button>
+        </footer>
+    </div>
+
+    <!-- ==================== 页面 3: 采集页 (原生相机版) ==================== -->
+    <div id="page-inspect" class="page">
+        <header class="bg-slate-800 text-white p-2 flex justify-between items-center px-4 h-[60px]">
+            <div class="flex items-center">
+                <button onclick="showPage('page-list')" class="mr-3 bg-slate-700 p-1 rounded-full"><i data-lucide="chevron-left" size="18"></i></button>
+                <div class="truncate max-w-[200px]">
+                    <h2 id="display-t-name" class="text-sm font-bold leading-tight text-blue-300 truncate">隧道名称</h2>
+                    <p id="display-t-range" class="text-[9px] text-slate-400 truncate">里程范围</p>
+                </div>
+            </div>
+            <div class="flex gap-2">
+                <button onclick="toggleDefectList()" class="text-xs bg-slate-700 hover:bg-slate-600 px-3 py-1 rounded flex items-center border border-slate-600">
+                    <i data-lucide="history" size="14" class="mr-1"></i> 记录
+                </button>
+            </div>
+        </header>
+
+        <main class="flex-1 flex flex-col md:flex-row overflow-hidden bg-slate-100 p-1 gap-1 landscape-view">
+            <!-- 左侧：部位选择 -->
+            <section class="flex-[0.7] bg-white rounded-lg shadow-sm flex flex-col overflow-hidden max-w-[280px]">
+                <div class="p-2 bg-slate-50 border-b flex items-center"><i data-lucide="map-pin" size="14" class="mr-2 text-slate-500"></i><span class="text-xs font-bold text-slate-700">部位选择</span></div>
+                <div class="flex-1 p-4 space-y-5 overflow-y-auto">
+                    <div>
+                        <label class="block text-[10px] font-bold text-slate-400 mb-2 uppercase">部件</label>
+                        <select id="select-comp" class="w-full border-2 border-slate-100 p-3 rounded-lg text-sm bg-slate-50 outline-none" onchange="handleCompChange(this.value)">
+                            <option value="衬砌">衬砌</option><option value="洞口">洞口</option><option value="路面">路面</option><option value="检修道">检修道</option>
+                        </select>
+                    </div>
+                    <div id="sub-pos-container">
+                        <label class="block text-[10px] font-bold text-slate-400 mb-2 uppercase">位置</label>
+                        <select id="select-pos" class="w-full border-2 border-slate-100 p-3 rounded-lg text-sm bg-slate-50 outline-none" onchange="handlePosChange(this.value)">
+                            <option value="拱顶">拱顶</option><option value="左拱腰">左拱腰</option><option value="右拱腰">右拱腰</option><option value="左侧边墙">左侧边墙</option><option value="右侧边墙">右侧边墙</option>
+                        </select>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 右侧：属性录入 (集成真实相机) -->
+            <section class="flex-1 bg-white rounded-lg shadow-sm flex flex-col overflow-hidden">
+                <div class="p-2 border-b bg-gray-50 flex justify-between items-center">
+                    <span class="text-xs font-bold text-blue-600 flex items-center"><i data-lucide="edit-3" size="14" class="mr-1"></i><span id="form-mode-title">病害详录</span></span>
+                    <button onclick="resetEntry()" class="text-[10px] text-gray-400 hover:text-blue-500">重置</button>
+                </div>
+                <div class="flex-1 p-4 overflow-y-auto">
+                    <div class="grid grid-cols-2 gap-4 mb-4">
+                        <div class="space-y-3">
+                            <h4 class="text-[10px] font-bold text-gray-400 uppercase">里程定位</h4>
+                            <div class="grid grid-cols-2 gap-2">
+                                <div class="relative"><span class="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400 font-bold text-xs">K</span><input id="d-mileage-k" type="number" class="w-full border pl-6 p-2 rounded text-sm bg-gray-50 outline-none"></div>
+                                <div class="relative"><span class="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400 font-bold text-xs">+</span><input id="d-mileage-m" type="number" step="0.1" class="w-full border pl-6 p-2 rounded text-sm bg-gray-50 outline-none"></div>
+                            </div>
+                        </div>
+                        <div class="space-y-3">
+                            <h4 class="text-[10px] font-bold text-gray-400 uppercase">病害属性</h4>
+                            <div class="grid grid-cols-2 gap-2">
+                                <select id="d-type" class="w-full border p-2 rounded text-xs bg-gray-50 outline-none"><option>裂缝</option><option>渗漏水</option><option>掉块</option><option>露筋</option></select>
+                                <select id="d-severity" class="w-full border p-2 rounded text-xs bg-gray-50 outline-none"><option>I (轻)</option><option>II (中)</option><option>III (重)</option></select>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <!-- 拍照区域 -->
+                        <div class="space-y-4">
+                            <div class="flex gap-2 items-end flex-wrap">
+                                <!-- 隐藏的原生文件输入框：capture="environment" 强制唤起后置摄像头 -->
+                                <input type="file" id="camera-input" accept="image/*" capture="environment" class="hidden-input">
+                                
+                                <div onclick="triggerCamera()" class="flex-1 border-2 border-dashed border-gray-200 rounded-xl p-3 flex flex-col items-center justify-center text-gray-400 hover:bg-gray-50 cursor-pointer min-w-[80px] h-24">
+                                    <i data-lucide="camera" size="24"></i>
+                                    <span class="text-[10px] mt-1 font-bold">唤起相机</span>
+                                </div>
+                                
+                                <div id="photoPreview" class="hidden flex-1 relative min-w-[100px] h-24">
+                                    <img id="preview-img" src="" class="w-full h-full rounded-xl object-cover shadow-md border">
+                                    <div id="photo-filename-display" class="absolute bottom-0 left-0 right-0 bg-black/60 text-white text-[8px] px-1 py-0.5 truncate text-center rounded-b-xl"></div>
+                                    <button onclick="removePhoto()" class="absolute -top-2 -right-2 bg-red-500 text-white rounded-full p-1 shadow-sm z-10"><i data-lucide="x" size="12"></i></button>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <!-- 描述区域 -->
+                        <div class="flex flex-col">
+                            <label class="text-[10px] text-gray-400 font-bold flex justify-between uppercase mb-1">病害描述</label>
+                            <textarea id="d-notes" class="flex-1 border p-3 rounded-xl text-sm h-28 outline-none resize-none" placeholder="输入详细描述..."></textarea>
+                        </div>
+                    </div>
+                </div>
+                <div class="p-4 bg-gray-50 border-t flex gap-4">
+                    <button onclick="saveDefect()" id="btn-save-record" class="flex-1 py-3 text-sm bg-blue-600 text-white rounded-xl font-bold shadow-xl active:scale-95 transition-all flex items-center justify-center">
+                        <i data-lucide="save" size="16" class="mr-2"></i> <span id="btn-save-text">保存记录</span>
+                    </button>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <!-- 弹窗：已采集列表 (保持原样) -->
+    <div id="defect-list-modal" class="fixed inset-0 bg-black/60 hidden items-center justify-start z-[110]">
+        <div class="bg-white h-full w-full max-w-sm shadow-2xl flex flex-col animate-slide-in-left">
+            <div class="p-4 border-b bg-slate-800 text-white flex justify-between items-center">
+                <h3 class="font-bold text-sm">已采集记录</h3><button onclick="toggleDefectList()"><i data-lucide="x"></i></button>
+            </div>
+            <div id="defect-items-container" class="flex-1 overflow-y-auto p-4 space-y-3"></div>
+        </div>
+    </div>
+    
+    <div id="toast" class="fixed bottom-10 left-1/2 -translate-x-1/2 bg-black/90 text-white px-6 py-2 rounded-full text-xs hidden z-[200]"></div>
+
+    <!-- 逻辑脚本 -->
+    <script>
+        // PWA Service Worker
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(err => console.log('SW failed', err)));
+        }
+
+        lucide.createIcons();
+
+        // --- 全局状态变量 ---
+        let projects = JSON.parse(localStorage.getItem('tunnel_projects') || '[]');
+        let currentProjectIndex = -1;
+        let selectedComp = "衬砌"; let selectedPos = "拱顶"; let editingDefectId = null;
+        
+        // 临时存储当前照片数据
+        let currentPhotoData = null; // Base64 用于预览
+        let currentPhotoName = null; // 时间戳文件名
+
+        // --- 工具函数：生成安卓风格时间戳文件名 ---
+        function generateTimestampFilename() {
+            const now = new Date();
+            const pad = (n) => n.toString().padStart(2, '0');
+            const y = now.getFullYear();
+            const m = pad(now.getMonth() + 1);
+            const d = pad(now.getDate());
+            const h = pad(now.getHours());
+            const min = pad(now.getMinutes());
+            const s = pad(now.getSeconds());
+            return `IMG_${y}${m}${d}_${h}${min}${s}.jpg`;
+        }
+
+        // --- 核心逻辑 1：首页渲染与状态控制 ---
+        function renderProjectList() {
+            const container = document.getElementById('project-list-container');
+            container.innerHTML = '';
+            
+            if (projects.length === 0) {
+                document.getElementById('empty-state').classList.remove('hidden');
+                return;
+            }
+            document.getElementById('empty-state').classList.add('hidden');
+
+            projects.forEach((p, idx) => {
+                // 状态判断
+                const isCompleted = p.status === 'completed';
+                
+                // 按钮样式逻辑
+                const btnStartClass = isCompleted ? 'btn-disabled' : 'btn-start';
+                const btnCompleteClass = isCompleted ? 'btn-disabled' : 'btn-complete';
+                const btnExportClass = isCompleted ? 'btn-export' : 'btn-disabled'; // 只有完成才能导出
+                
+                // 按钮点击事件逻辑
+                const actionStart = isCompleted ? '' : `openProject(${idx})`;
+                const actionComplete = isCompleted ? '' : `completeProject(${idx})`;
+                const actionExport = isCompleted ? `exportExcel(${idx})` : `showToast('请先完成检测')`;
+
+                // 状态徽标
+                const badge = isCompleted 
+                    ? `<span class="status-badge completed">已完成</span>` 
+                    : `<span class="status-badge ongoing">进行中</span>`;
+
+                const html = `
+                <div class="bg-white rounded-xl shadow-sm mb-3 overflow-hidden project-card">
+                    <div class="p-4 pb-3">
+                        <div class="flex justify-between items-start mb-2">
+                            <h3 class="font-bold text-gray-800 text-base">${p.name}</h3>
+                            ${badge}
+                        </div>
+                        <div class="text-xs text-gray-500 flex items-center">
+                            <span class="bg-gray-100 px-2 py-0.5 rounded mr-2">K${p.start} - K${p.end}</span>
+                            <span><i data-lucide="file-text" size="10" class="inline"></i> ${p.defects.length} 条记录</span>
+                        </div>
+                    </div>
+                    <!-- 3个核心操作按钮 -->
+                    <div class="action-group">
+                        <div onclick="${actionStart}" class="action-btn ${btnStartClass}">
+                            <i data-lucide="play" size="14" class="mr-1.5"></i>开始检测
+                        </div>
+                        <div onclick="${actionComplete}" class="action-btn ${btnCompleteClass}">
+                            <i data-lucide="check-circle" size="14" class="mr-1.5"></i>完成检测
+                        </div>
+                        <div onclick="${actionExport}" class="action-btn ${btnExportClass}">
+                            <i data-lucide="download" size="14" class="mr-1.5"></i>导出数据
+                        </div>
+                    </div>
+                </div>`;
+                container.innerHTML += html;
+            });
+            lucide.createIcons();
+        }
+
+        // --- 核心逻辑 2：创建与保存工程 ---
+        function saveProject() {
+            const name = document.getElementById('t-name').value;
+            if(!name) return showToast("请输入名称");
+            
+            projects.unshift({ 
+                id: Date.now(), 
+                name, 
+                start: document.getElementById('t-start').value, 
+                end: document.getElementById('t-end').value, 
+                type: document.getElementById('t-type').value,
+                status: 'ongoing', // 初始状态为进行中
+                defects: [] 
+            });
+            localStorage.setItem('tunnel_projects', JSON.stringify(projects));
+            showPage('page-list');
+            showToast("工程已创建");
+        }
+
+        // --- 核心逻辑 3：完成检测 ---
+        function completeProject(idx) {
+            if(confirm("确定要【完成】该检测工程吗？\n\n完成后将无法新增记录，但可以导出Excel报表。")) {
+                projects[idx].status = 'completed';
+                localStorage.setItem('tunnel_projects', JSON.stringify(projects));
+                renderProjectList();
+                showToast("工程已归档，现在可以导出数据");
+            }
+        }
+
+        // --- 核心逻辑 4：导出 Excel (SheetJS) ---
+        function exportExcel(idx) {
+            const p = projects[idx];
+            if(p.defects.length === 0) return showToast("暂无数据可导出");
+
+            showToast("正在生成 Excel...");
+
+            // 1. 定义表头
+            const header = ["里程桩号", "部件名称", "具体位置", "病害类型", "病害描述", "照片编号"];
+            
+            // 2. 映射数据
+            const data = p.defects.map(d => [
+                `K${d.k}+${d.m}`,   // 里程桩号
+                d.comp,             // 部件名称
+                d.pos,              // 具体位置
+                d.type,             // 病害类型
+                d.notes || "无",    // 病害描述
+                d.photoName || "无" // 照片编号 (时间戳格式)
+            ]);
+
+            // 3. 构建工作表
+            const ws_data = [header, ...data];
+            const ws = XLSX.utils.aoa_to_sheet(ws_data);
+            
+            // 设置列宽 (可选优化)
+            ws['!cols'] = [{wch:15}, {wch:10}, {wch:15}, {wch:12}, {wch:30}, {wch:25}];
+
+            // 4. 创建工作簿并写入
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, "检测数据");
+
+            // 5. 下载文件
+            const filename = `${p.name}_检测报表_${generateTimestampFilename().split('.')[0]}.xlsx`;
+            XLSX.writeFile(wb, filename);
+            
+            showToast("✅ 导出成功");
+        }
+
+        // --- 核心逻辑 5：原生相机处理 ---
+        function triggerCamera() {
+            document.getElementById('camera-input').click();
+        }
+
+        document.getElementById('camera-input').addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            // 1. 生成时间戳编号 (如 IMG_20231222_120000.jpg)
+            const newName = generateTimestampFilename();
+            currentPhotoName = newName;
+
+            // 2. 读取预览
+            const reader = new FileReader();
+            reader.onload = function(event) {
+                currentPhotoData = event.target.result; // Base64
+                // 更新 UI
+                document.getElementById('preview-img').src = currentPhotoData;
+                document.getElementById('photo-filename-display').innerText = currentPhotoName;
+                document.getElementById('photoPreview').classList.remove('hidden');
+            };
+            reader.readAsDataURL(file);
+            
+            // 3. 清空 input 以便重复触发
+            e.target.value = '';
+        });
+
+        function removePhoto() {
+            document.getElementById('photoPreview').classList.add('hidden');
+            document.getElementById('preview-img').src = "";
+            currentPhotoData = null;
+            currentPhotoName = null;
+        }
+
+        // --- 基础业务逻辑 ---
+        function openProject(idx) { currentProjectIndex = idx; showPage('page-inspect'); }
+
+        function saveDefect() {
+            const p = projects[currentProjectIndex];
+            if(p.status === 'completed') return showToast("工程已锁定，无法修改");
+
+            const defect = {
+                id: editingDefectId || Date.now(),
+                comp: selectedComp, pos: selectedPos,
+                k: document.getElementById('d-mileage-k').value,
+                m: document.getElementById('d-mileage-m').value,
+                type: document.getElementById('d-type').value,
+                severity: document.getElementById('d-severity').value,
+                notes: document.getElementById('d-notes').value,
+                // 保存照片信息
+                photoName: currentPhotoName,
+                photoData: currentPhotoData 
+            };
+
+            if (editingDefectId) {
+                const idx = p.defects.findIndex(d => d.id === editingDefectId);
+                if(idx !== -1) p.defects[idx] = defect;
+            } else {
+                p.defects.push(defect);
+            }
+
+            localStorage.setItem('tunnel_projects', JSON.stringify(projects));
+            showToast("已保存记录");
+            resetEntry();
+        }
+
+        function resetEntry() {
+            editingDefectId = null;
+            document.getElementById('d-notes').value = "";
+            document.getElementById('btn-save-text').innerText = "保存记录";
+            removePhoto();
+        }
+
+        function toggleDefectList() {
+            const modal = document.getElementById('defect-list-modal');
+            const container = document.getElementById('defect-items-container');
+            if (modal.classList.contains('hidden')) {
+                const list = projects[currentProjectIndex].defects;
+                container.innerHTML = list.length ? list.map((d, i) => `
+                    <div onclick="editDefect(${i})" class="p-3 border rounded bg-slate-50 mb-2 cursor-pointer hover:bg-blue-50">
+                        <div class="font-bold text-xs flex justify-between">
+                            <span>K${d.k}+${d.m} | ${d.type}</span>
+                            ${d.photoName ? '<i data-lucide="image" size="12" class="text-blue-500"></i>' : ''}
+                        </div>
+                        <div class="text-[10px] text-gray-400 mt-1 truncate">${d.notes || '无描述'}</div>
+                    </div>`).join('') : '<p class="text-center text-gray-400 mt-10">暂无数据</p>';
+                modal.classList.remove('hidden'); modal.classList.add('flex');
+                lucide.createIcons();
+            } else { modal.classList.add('hidden'); modal.classList.remove('flex'); }
+        }
+
+        function editDefect(idx) {
+            const d = projects[currentProjectIndex].defects[idx];
+            editingDefectId = d.id;
+            // 恢复表单数据...
+            document.getElementById('d-notes').value = d.notes;
+            // 恢复照片...
+            if(d.photoData) {
+                currentPhotoData = d.photoData;
+                currentPhotoName = d.photoName;
+                document.getElementById('preview-img').src = d.photoData;
+                document.getElementById('photo-filename-display').innerText = d.photoName;
+                document.getElementById('photoPreview').classList.remove('hidden');
+            } else { removePhoto(); }
+            
+            document.getElementById('btn-save-text').innerText = "更新记录";
+            toggleDefectList();
+        }
+
+        function handleCompChange(val) {
+            selectedComp = val;
+            const subPos = document.getElementById('sub-pos-container');
+            if (val === "衬砌") { subPos.classList.remove('hidden'); selectedPos = document.getElementById('select-pos').value; } 
+            else { subPos.classList.add('hidden'); selectedPos = "整段"; }
+        }
+        function handlePosChange(val) { selectedPos = val; }
+
+        function showPage(pageId) {
+            document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+            document.getElementById(pageId).classList.add('active');
+            if (pageId === 'page-list') renderProjectList();
+        }
+
+        function showToast(m) { const t=document.getElementById('toast'); t.innerText=m; t.classList.remove('hidden'); setTimeout(()=>t.classList.add('hidden'), 2000); }
+        function updateNetworkStatus() {
+            const isOnline = navigator.onLine;
+            document.getElementById('network-text').innerText = isOnline ? "在线" : "离线模式";
+            document.getElementById('network-dot').className = `status-dot ${isOnline?'status-online':'status-offline'}`;
+        }
+
+        window.onload = () => showPage('page-list');
+        window.addEventListener('online', updateNetworkStatus);
+        window.addEventListener('offline', updateNetworkStatus);
+    </script>
+</body>
+</html>
